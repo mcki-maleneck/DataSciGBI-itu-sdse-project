@@ -249,30 +249,33 @@ jobs:
 
       - name: Wait for the new version to be live and healthy
         shell: bash
+        env:
+          IMAGE: ${{ steps.image.outputs.address }}
         run: |
-          show() {
-            az containerapp show \
+          URL="https://$(az containerapp show \
+            --name "$AZURE_CONTAINER_APP" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --query properties.configuration.ingress.fqdn -o tsv)"
+          echo "Endpoint: $URL"
+          echo "Waiting for an active, healthy revision running $IMAGE"
+
+          # Model loading is slow; give it up to ~5 minutes.
+          for attempt in $(seq 1 20); do
+            # Health of the active revision that runs the image we just deployed
+            # (empty while Azure has not switched to it yet).
+            health=$(az containerapp revision list \
               --name "$AZURE_CONTAINER_APP" \
               --resource-group "$AZURE_RESOURCE_GROUP" \
-              --query "$1" -o tsv
-          }
-          URL="https://$(show properties.configuration.ingress.fqdn)"
-          echo "Endpoint: $URL"
-
-          # Model loading is slow; allow up to ~5 minutes in total.
-          for attempt in $(seq 1 30); do
-            latest=$(show properties.latestRevisionName)
-            ready=$(show properties.latestReadyRevisionName)
+              --query "[?properties.active && properties.template.containers[0].image=='$IMAGE'].properties.healthState | [0]" \
+              -o tsv)
             body=$(curl -s --max-time 10 "$URL/health" || true)
-            echo "[$attempt] latest=$latest ready=$ready /health -> $body"
-            # The old version keeps answering until the new one is ready,
-            # so require both: new revision ready AND /health ok.
-            if [[ "$latest" == "$ready" && "$body" == *'"status":"ok"'* ]]; then
-              echo "### Deployed to Azure: $URL (revision $latest)" >> "$GITHUB_STEP_SUMMARY"
+            echo "[$attempt] new revision health=${health:-not active yet} /health -> $body"
+            if [[ "$health" == "Healthy" && "$body" == *'"status":"ok"'* ]]; then
+              echo "### Deployed $IMAGE to Azure: $URL" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             sleep 10
           done
 
-          echo "::error::New revision did not become ready and healthy at $URL"
+          echo "::error::$IMAGE did not become active and healthy at $URL"
           exit 1
