@@ -152,10 +152,18 @@ jobs:
         inputs.operation == 'publish-image'
       }}
     runs-on: ubuntu-latest
+    # Only one deploy to Azure at a time; a second run waits for the first.
+    concurrency:
+      group: azure-deploy
+      cancel-in-progress: false
+    env:
+      AZURE_RESOURCE_GROUP: rg-vial-classifier
+      AZURE_CONTAINER_APP: vial-classifier-api
     permissions:
       contents: read
       packages: write
       actions: read
+      id-token: write 
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -190,6 +198,12 @@ jobs:
         env:
           IMAGE_TAG: ${{ inputs.image_tag }}
         run: |
+          #Azure only starts a new version when th image address changes,
+          # so replace an empty or "latest" tag with the commit's short SHA.
+          if [[ -z "$IMAGE_TAG" || "$IMAGE_TAG" == "latest" ]]; then
+            IMAGE_TAG="${GITHUB_SHA::7}"
+          fi
+
           if [[ ! "$IMAGE_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
             echo "Invalid image tag"
             exit 1
@@ -212,3 +226,53 @@ jobs:
             --username=${{ github.actor }}
             --password=env:REGISTRY_PASSWORD
             --registry=ghcr.io
+
+      - name: Log in to Azure
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy image to Azure Container Apps
+        shell: bash
+        env:
+          IMAGE: ${{ steps.image.outputs.address }}
+        run: |
+          az extension add --name containerapp --upgrade --only-show-errors
+          az containerapp update \
+            --name "$AZURE_CONTAINER_APP" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --image "$IMAGE" \
+            --output none
+          echo "Deployed $IMAGE to $AZURE_CONTAINER_APP"
+
+      - name: Wait for the new version to be live and healthy
+        shell: bash
+        run: |
+          show() {
+            az containerapp show \
+              --name "$AZURE_CONTAINER_APP" \
+              --resource-group "$AZURE_RESOURCE_GROUP" \
+              --query "$1" -o tsv
+          }
+          URL="https://$(show properties.configuration.ingress.fqdn)"
+          echo "Endpoint: $URL"
+
+          # Model loading is slow; allow up to ~5 minutes in total.
+          for attempt in $(seq 1 30); do
+            latest=$(show properties.latestRevisionName)
+            ready=$(show properties.latestReadyRevisionName)
+            body=$(curl -s --max-time 10 "$URL/health" || true)
+            echo "[$attempt] latest=$latest ready=$ready /health -> $body"
+            # The old version keeps answering until the new one is ready,
+            # so require both: new revision ready AND /health ok.
+            if [[ "$latest" == "$ready" && "$body" == *'"status":"ok"'* ]]; then
+              echo "### Deployed to Azure: $URL (revision $latest)" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+
+          echo "::error::New revision did not become ready and healthy at $URL"
+          exit 1
