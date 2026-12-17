@@ -34,3 +34,4 @@ artifacts/
 mlflow-state/
 /data/images/raw/
 /data/test/*.jpg
+exported-model/
