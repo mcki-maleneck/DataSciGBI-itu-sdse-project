@@ -14,7 +14,7 @@ class TrainingConfig:
     batch_size: int = 32
     learning_rate: float = 0.0003
     threshold: float = 0.5
-    early_stop_patience: int = 2
+    early_stop_patience: int = 5
     scheduler_patience: int = 3
     random_state: int = 42
 

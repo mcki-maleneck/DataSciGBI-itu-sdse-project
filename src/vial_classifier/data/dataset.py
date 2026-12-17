@@ -11,6 +11,13 @@ from torch.utils.data import DataLoader, Dataset
 
 from vial_classifier.config import ImageConfig, TrainingConfig
 from vial_classifier.data.transforms import define_transforms
+import random
+import torch
+
+def seed_worker(worker_id: int) -> None:
+    worker_seed = torch.initial_seed() % 2**32
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)
 
 
 def load_image_dataset(paths: ProjectPaths) -> list[tuple[Path, int]]:
@@ -123,6 +130,10 @@ def create_dataloaders(
     training_config: TrainingConfig,
 ) -> tuple[DataLoader, DataLoader, DataLoader]:
     """Create loaders using training augmentation and shared eval preprocessing."""
+
+    g = torch.Generator()
+    g.manual_seed(training_config.random_state)
+
     train_transform, eval_transform = define_transforms(image_config)
 
     train_data = GlassVialDataset(train_records, transform=train_transform)
@@ -134,18 +145,24 @@ def create_dataloaders(
         batch_size=training_config.batch_size,
         shuffle=True,
         num_workers=2,
+        worker_init_fn=seed_worker,
+        generator=g,
     )
     val_loader = DataLoader(
         val_data,
         batch_size=training_config.batch_size,
         shuffle=False,
         num_workers=2,
+        worker_init_fn=seed_worker,
+        generator=g,
     )
     test_loader = DataLoader(
         test_data,
         batch_size=training_config.batch_size,
         shuffle=False,
         num_workers=2,
+        worker_init_fn=seed_worker,
+        generator=g,
     )
 
     return train_loader, val_loader, test_loader
