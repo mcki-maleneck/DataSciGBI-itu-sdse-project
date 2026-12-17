@@ -1,0 +1,81 @@
+name: Nightly Vial Model Export
+
+on:
+  schedule:
+    - cron: "0 1 * * *"
+
+  workflow_dispatch:
+    inputs:
+      epochs:
+        description: "Number of training epochs"
+        required: false
+        default: "10"
+        type: string
+      min_macro_f1:
+        description: "Minimum required macro F1"
+        required: false
+        default: "0.8"
+        type: string
+
+jobs:
+  export-model:
+    name: Train, validate, and export model
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Run Dagger deployment pipeline
+        uses: dagger/dagger-for-github@v8.4.1
+        with:
+          version: "latest"
+          module: "./dagger"
+          call: >-
+            deploy
+            --epochs=${{ inputs.epochs || '10' }}
+            --min-macro-f1=${{ inputs.min_macro_f1 || '0.8' }}
+            export
+            --path=./exported-model
+
+      - name: Upload model for professor validator
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: model
+          path: ./exported-model/validator/model.pkl
+          if-no-files-found: error
+
+      - name: Upload exported model
+        uses: actions/upload-artifact@v4
+        with:
+          name: vial-classifier-model-${{ github.run_id }}
+          path: ./exported-model
+          if-no-files-found: error
+
+      - name: Give GitHub time to register the artifact
+        run: sleep 20
+
+      - name: Run Professor Model Validator
+        id: validator
+        continue-on-error: true
+        uses: lasselundstenjensen/itu-sdse-project-model-validator@main
+        with:
+          artifact_name: model
+
+      - name: Wait before retrying validator
+        if: steps.validator.outcome == 'failure'
+        run: sleep 30
+
+      - name: Run Professor Model Validator (retry)
+        if: steps.validator.outcome == 'failure'
+        uses: lasselundstenjensen/itu-sdse-project-model-validator@main
+        with:
+          artifact_name: model
