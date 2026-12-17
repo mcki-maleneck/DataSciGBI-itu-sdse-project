@@ -2,7 +2,12 @@ name: Nightly Vial Model Export and Azure Deploy
 
 on:
   schedule:
-    - cron: "35 22 * * *"
+    - cron: "45 22 * * *"
+    - cron: "46 23 * * *"
+    - cron: "45 24 * * *"
+    - cron: "45 21 * * *"
+    - cron: "45 01 * * *"
+    - cron: "45 02 * * *"
 
   workflow_dispatch:
     inputs:
