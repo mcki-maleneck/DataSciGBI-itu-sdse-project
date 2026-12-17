@@ -1,8 +1,8 @@
-name: Nightly Vial Model Export
+name: Nightly Vial Model Export and Azure Deploy
 
 on:
   schedule:
-    - cron: "0 21 * * *"
+    - cron: "30 21 * * *"
 
   workflow_dispatch:
     inputs:
@@ -16,6 +16,11 @@ on:
         required: false
         default: "0.8"
         type: string
+      deploy_to_azure:
+        description: "Deploy the exported model to the production Azure app"
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   export-model:
@@ -79,3 +84,127 @@ jobs:
         uses: lasselundstenjensen/itu-sdse-project-model-validator@main
         with:
           artifact_name: model
+
+  publish-deploy:
+    name: Publish image and deploy to Azure
+    needs: export-model
+    if: >-
+      ${{
+        needs.export-model.result == 'success' &&
+        github.ref == 'refs/heads/main' &&
+        (
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && inputs.deploy_to_azure)
+        )
+      }}
+    runs-on: ubuntu-latest
+    concurrency:
+      group: azure-deploy
+      cancel-in-progress: false
+    env:
+      AZURE_RESOURCE_GROUP: rg-vial-classifier
+      AZURE_CONTAINER_APP: vial-classifier-api
+    permissions:
+      contents: read
+      packages: write
+      actions: read
+      id-token: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Download exported model
+        uses: actions/download-artifact@v4
+        with:
+          name: vial-classifier-model-${{ github.run_id }}
+          path: ./exported-model
+
+      - name: Prepare image address
+        id: image
+        shell: bash
+        run: |
+          repository="${GITHUB_REPOSITORY,,}"
+          echo "address=ghcr.io/${repository}:model-${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
+
+      - name: Test, build, and publish with Dagger
+        uses: dagger/dagger-for-github@v8.4.1
+        env:
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          version: "latest"
+          module: "./dagger"
+          call: >-
+            publish
+            --model=./exported-model
+            --address=${{ steps.image.outputs.address }}
+            --username=${{ github.actor }}
+            --password=env:REGISTRY_PASSWORD
+            --registry=ghcr.io
+
+      - name: Log in to Azure
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Deploy image to Azure Container Apps
+        shell: bash
+        env:
+          IMAGE: ${{ steps.image.outputs.address }}
+        run: |
+          az extension add --name containerapp --upgrade --only-show-errors
+          az containerapp update \
+            --name "$AZURE_CONTAINER_APP" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --image "$IMAGE" \
+            --output none
+          echo "Deploying $IMAGE to $AZURE_CONTAINER_APP"
+
+      - name: Wait for the new revision to become healthy
+        shell: bash
+        env:
+          IMAGE: ${{ steps.image.outputs.address }}
+        run: |
+          show() {
+            az containerapp show \
+              --name "$AZURE_CONTAINER_APP" \
+              --resource-group "$AZURE_RESOURCE_GROUP" \
+              --query "$1" \
+              --output tsv
+          }
+
+          fqdn="$(show properties.configuration.ingress.fqdn)"
+          if [[ -z "$fqdn" || "$fqdn" == "None" ]]; then
+            echo "::error::Azure Container App has no ingress FQDN"
+            exit 1
+          fi
+          url="https://${fqdn}"
+          echo "Checking endpoint: $url"
+
+          for attempt in $(seq 1 30); do
+            latest="$(show properties.latestRevisionName)"
+            ready="$(show properties.latestReadyRevisionName)"
+            status="$(curl --silent --show-error --output /tmp/azure-health-body \
+              --write-out '%{http_code}' --max-time 5 "$url/health" 2>/dev/null || true)"
+            body="$(cat /tmp/azure-health-body 2>/dev/null || true)"
+            echo "[$attempt] latest=$latest ready=$ready HTTP=$status body=$body"
+
+            if [[ -n "$latest" && "$latest" == "$ready" && "$status" == "200" && "$body" == *'"status":"ok"'* ]]; then
+              echo "### Deployed $IMAGE to $url (revision $latest)" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+
+            if [[ "$attempt" -lt 30 ]]; then
+              sleep 5
+            fi
+          done
+
+          echo "::error::Azure revision did not become healthy at $url"
+          exit 1
