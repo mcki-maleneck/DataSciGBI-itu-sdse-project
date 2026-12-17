@@ -47,7 +47,7 @@ sed \
   -e "s/__SUBSCRIPTION_ID__/$SUB/" \
   -e "s/__RESOURCE_GROUP__/$RG/" \
   -e "s/__ENVIRONMENT__/$ENV/" \
-  ./infra/azure/app.yaml > /tmp/app.rendered.yml
+  ./infra/azure/app.yaml > /tmp/app.rendered.yaml
 
 az containerapp create \
   --name mlops-itu-jtk \

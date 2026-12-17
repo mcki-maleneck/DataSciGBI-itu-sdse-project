@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-PROD_ENDPOINT = "https://mlops-itu-jtk.ondigitalocean.app"
 # Where the exported servable model goes (this is what gets baked into the Docker image)
 EXPORT_DIR = "models/model"
 model_path = EXPORT_DIR
