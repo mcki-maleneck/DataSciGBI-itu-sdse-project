@@ -2,7 +2,7 @@ name: Nightly Vial Model Export
 
 on:
   schedule:
-    - cron: "0 1 * * *"
+    - cron: "0 21 * * *"
 
   workflow_dispatch:
     inputs:
