@@ -78,7 +78,7 @@ jobs:
             --min-macro-f1=0.8
 
   export-model:
-    name: Train, validate, and export model
+    name: Export model
     if: >-
       ${{
         (github.event_name == 'workflow_dispatch' && inputs.operation == 'export-model') ||
