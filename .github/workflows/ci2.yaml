@@ -152,7 +152,7 @@ jobs:
         inputs.operation == 'publish-image'
       }}
     runs-on: ubuntu-latest
-    # Only one deploy to Azure at a time; a second run waits for the first.
+    
     concurrency:
       group: azure-deploy
       cancel-in-progress: false
@@ -259,10 +259,8 @@ jobs:
           echo "Endpoint: $URL"
           echo "Waiting for an active, healthy revision running $IMAGE"
 
-          # Model loading is slow; give it up to ~5 minutes.
+          # model loading is slow approx ~5 minutes
           for attempt in $(seq 1 20); do
-            # Health of the active revision that runs the image we just deployed
-            # (empty while Azure has not switched to it yet).
             health=$(az containerapp revision list \
               --name "$AZURE_CONTAINER_APP" \
               --resource-group "$AZURE_RESOURCE_GROUP" \
